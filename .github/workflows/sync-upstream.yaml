@@ -1,5 +1,8 @@
 name: Sync upstream
 
+# Follows upstream *releases* (not its main branch). Copies only the add-on folder, so
+# upstream workflow edits can never block the push, then restores this repo's own
+# name/slug and stamps the release version so Home Assistant sees an update.
 on:
   schedule:
     - cron: "0 6 * * *"
@@ -7,30 +10,31 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: true
 
-      - name: Configure git
+      # GitHub disables scheduled workflows after 60 days without repo activity.
+      - name: Keep schedule enabled
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/sync-upstream.yaml/enable"
+
+      - name: Sync latest upstream release
+        run: |
+          tag=$(gh api repos/hassio-addons/app-zwave-js-ui/releases/latest --jq .tag_name)
+          ./sync-release.sh "$tag"
+
+      - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-
-      - name: Add upstream remote
-        run: git remote add upstream https://github.com/hassio-addons/app-zwave-js-ui.git
-
-      - name: Fetch upstream
-        run: git fetch upstream main
-
-      - name: Merge upstream changes
-        run: git merge upstream/main --no-edit
-
-      - name: Push changes
-        run: git push origin HEAD:main
+          git add -A zwave-js-ui
+          if git diff --cached --quiet; then echo "Already up to date"; exit 0; fi
+          git commit -m "Update to upstream $(sed -n 's/^version: //p' zwave-js-ui/config.yaml)"
+          git push origin HEAD:main
